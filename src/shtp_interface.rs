@@ -2,18 +2,19 @@ use crate::common::HEADER_SIZE;
 
 mod spi;
 
-pub trait Interface {
+#[maybe_async::maybe_async(AFIT)]
+pub trait ShtpInterface {
     type InterfaceError;
     
-    fn init(&mut self) -> impl Future<Output = ()>;
+    fn init(&mut self) -> impl Future<Output = Result<(), Self::InterfaceError>>;
 
     fn read_packet(
-        &self, 
+        &mut self, 
         output_buffer: &mut [u8]
     ) -> impl Future<Output = Result<usize, Self::InterfaceError>>;
 
     fn send_packet(
-        &self, 
+        &mut self, 
         packet: &[u8]
     ) -> impl Future<Output = Result<(), Self::InterfaceError>>;
 

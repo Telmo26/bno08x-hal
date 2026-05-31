@@ -1,71 +1,114 @@
+use core::error::Error;
+
 use bitflags::bitflags;
 
-use crate::{bno08x::{BNO08X, SensorError, sensor_report}, common::{q_to_f32, read_i16_le, read_i32_le, read_u16_le, read_u32_le, unsigned_q_to_f32}, interface::Interface};
+use crate::{bno08x::SensorError, common::{q_to_f32, read_i16_le, read_u16_le, read_u32_le, report_lengths, unsigned_q_to_f32}};
 
-// Compile-time checks to ensure the values are correctly mapped
-const _: () = assert!(SensorReport::StabilityDetector as u8 == 0x1C);
-const _: () = assert!(SensorReport::HeartRateMonitor as u8 == 0x23);
-const _: () = assert!(SensorReport::StepCounter as u8 == 0x11);
-const _: () = assert!(SensorReport::ARVRStabilizedGameRotationVector as u8 == 0x29);
-
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum SensorReport {
-    Accelerometer = 0x01,
-    Gyroscope,
-    MagneticField,
-    LinearAcceleration,
-    RotationVector,
-    Gravity,
-    UncalibratedGyroscope,
-    GameRotationVector,
-    GeomagneticRotationVector,
-    Pressure,
-    AmbientLight,
-    Humidity,
-    Proximity,
-    Temperature,
-    UncalibratedMagneticField,
-    TapDetector,
-    StepCounter,
-    SignificantMotion,
-    StabilityClassifier,
-    RawAccelerometer,
-    RawGyroscope,
-    RawMagnetometer,
-    SAR,
-    StepDetector,
-    ShakeDetector,
-    FlipDetector,
-    PickupDetector,
-    StabilityDetector,
-    PersonalActivityClassifier = 0x1E,
-    SleepDetector,
-    TiltDetector,
-    PocketDetector,
-    CircleDetector,
-    HeartRateMonitor,
-    ARVRStabilizedRotationVector = 0x28,
-    ARVRStabilizedGameRotationVector = 0x29,
+    Accelerometer([f32; 3]),
+    Gyroscope([f32; 3]),
+    MagneticField([f32; 3]),
+    LinearAcceleration([f32; 3]),
+    RotationVector {
+        quaternions: [f32; 4], 
+        accuracy: f32,
+    },
+    Gravity([f32; 3]),
+    UncalibratedGyroscope {
+        values: [f32; 3],
+        bias: [f32; 3],
+    },
+    GameRotationVector([f32; 4]),
+    GeomagneticRotationVector {
+        quaternions: [f32; 4],
+        accuracy: f32,
+    },
+    Pressure(f32),
+    AmbientLight(f32),
+    Humidity(f32),
+    Proximity(f32),
+    Temperature(f32),
+    UncalibratedMagneticField {
+        values: [f32; 3],
+        bias: [f32; 3]
+    },
+    TapDetector(u8),
+    Steps {
+        count: u16,
+        latency: u32,
+    },
+    SignificantMotion(bool),
+    Stability(Stability),
+    RawAccelerometer {
+        values: [i16; 3],
+        timestamp: u32,
+    },
+    RawGyroscope {
+        values: [i16; 3],
+        temperature: u16,
+        timestamp: u32,
+    },
+    RawMagnetometer {
+        values: [i16; 3],
+        timestamp: u32,
+    },
+    StepDetector(u32),
+    Shake(Shake),
+    Flip(bool),
+    Pickup(Pickup),
+    Stable(bool),
+    SleepState(SleepState),
+    Tilt(bool),
+    InPocket(bool),
+    Circle(bool),
+    HeartRate(u16),
+    ARVRStabilizedRotationVector {
+        quaternions: [f32; 4],
+        accuracy: f32,
+    },
+    ARVRStabilizedGameRotationVector([f32; 4])
 }
 
-impl From<SensorReport> for u8 {
-    fn from(value: SensorReport) -> Self {
-        value as u8
-    }
-}
-
-impl TryFrom<u8> for SensorReport {
-    type Error = ();
-
-    fn try_from(value: u8) -> Result<Self, Self::Error> {
-        match value {
-            0x01..=0x1C | 0x1E..=0x23 | 0x28 | 0x29 => Ok(unsafe {
-                // SAFETY
-                // Every value above is matched directly to an enum variant
-                core::mem::transmute(value)
-            }),
-            _ => Err(())
+impl SensorReport {
+    pub fn len(&self) -> usize {
+        use SensorReport::*;
+        use crate::common::report_lengths::*;
+        match self {
+            Accelerometer(_) => ACCELEROMETER,
+            Gyroscope(_) => GYROSCOPE,
+            MagneticField(_) => MAGNETIC_FIELD,
+            LinearAcceleration(_) => LINEAR_ACCELERATION,
+            RotationVector { .. } => ROTATION_VECTOR,
+            Gravity(_) => GRAVITY,
+            UncalibratedGyroscope { .. } => UNCALIBRATED_GYROSCOPE,
+            GameRotationVector(_) => GAME_ROTATION_VECTOR,
+            GeomagneticRotationVector { .. } => GEOMAGNETIC_ROTATION_VECTOR,
+            Pressure(_) => PRESSURE,
+            AmbientLight(_) => AMBIENT_LIGHT,
+            Humidity(_) => HUMIDITY,
+            Proximity(_) => PROXIMITY,
+            Temperature(_) => TEMPERATURE,
+            UncalibratedMagneticField { .. } => UNCALIBRATED_MAGNETIC_FIELD,
+            TapDetector(_) => TAP_DETECTOR,
+            Steps { .. } => STEPS,
+            SignificantMotion(_) => SIGNIFICANT_MOTION,
+            Stability(_) => STABILITY,
+            RawAccelerometer { .. } => RAW_ACCELEROMETER,
+            RawGyroscope { .. } => RAW_GYROSCOPE,
+            RawMagnetometer { .. } => RAW_MAGNETOMETER,
+            StepDetector(_) => STEP_DETECTOR,
+            Shake(_) => SHAKE,
+            Flip(_) => FLIP,
+            Pickup(_) => PICKUP,
+            Stable(_) => STABLE,
+            SleepState(_) => SLEEP_STATE,
+            Tilt(_) => TILT,
+            InPocket(_) => IN_POCKET,
+            Circle(_) => CIRCLE,
+            HeartRate(_) => HEART_RATE,
+            ARVRStabilizedRotationVector { .. } => ARVR_STABILIZED_ROTATION_VECTOR,
+            ARVRStabilizedGameRotationVector(_) => ARVR_STABILIZED_GAME_ROTATION_VECTOR,
         }
     }
 }
@@ -96,6 +139,7 @@ impl TryFrom<u8> for Stability {
 }
 
 bitflags! {
+    #[derive(Debug)]
     pub struct Shake: u8 {
         const X_AXIS = 0x01;
         const Y_AXIS = 0x02;
@@ -151,7 +195,7 @@ impl TryFrom<u8> for SleepState {
 }
 
 #[inline(always)]
-fn parse_vec3<IE: core::fmt::Debug, const Q: u8, const OFFSET: usize>(
+fn parse_vec3<IE: Error, const Q: u8, const OFFSET: usize>(
     body: &[u8]
 ) -> Result<[f32; 3], SensorError<IE>> 
 {
@@ -165,7 +209,7 @@ fn parse_vec3<IE: core::fmt::Debug, const Q: u8, const OFFSET: usize>(
 }
 
 #[inline(always)]
-fn rotation_vector_helper<IE: core::fmt::Debug, const Q: u8, const OFFSET: usize>(
+fn rotation_vector_helper<IE: Error, const Q: u8, const OFFSET: usize>(
     body: &[u8]
 ) -> Result<[f32; 4], SensorError<IE>> 
 {
@@ -179,431 +223,406 @@ fn rotation_vector_helper<IE: core::fmt::Debug, const Q: u8, const OFFSET: usize
     Ok(result)
 }
 
-impl<I, IE> BNO08X<I>
-where 
-    I: Interface<InterfaceError = IE>,
-    IE: core::fmt::Debug     
+pub(super) fn parse_input_report<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>>
 {
-    pub(super) fn parse_input_report(&mut self, body: &[u8]) -> Result<(), SensorError<IE>>
-    {
-        use SensorReport::*;
+    use super::Sensor::*;
 
-        let sensor_report = body[0]
-            .try_into()
-            .map_err(|_| SensorError::MalformedPacket)?;
-        match sensor_report {
-            Accelerometer                       => self.parse_accelerometer(body),
-            Gyroscope                           => self.parse_gyroscope(body),
-            MagneticField                       => self.parse_magnetic_field(body),
-            LinearAcceleration                  => self.parse_linear_acceleration(body),
-            RotationVector                      => self.parse_rotation_vector(body),
-            Gravity                             => self.parse_gravity(body),
-            UncalibratedGyroscope               => self.parse_uncalibrated_gyroscope(body),
-            GameRotationVector                  => self.parse_game_rotation_vector(body),
-            GeomagneticRotationVector           => self.parse_geomagnetic_rotation_vector(body),
-            Pressure                            => self.parse_pressure(body),
-            AmbientLight                        => self.parse_ambient_light(body),
-            Humidity                            => self.parse_humidity(body),
-            Proximity                           => self.parse_proximity(body),
-            Temperature                         => self.parse_temperature(body),
-            UncalibratedMagneticField           => self.parse_uncalibrated_magnetic_field(body),
-            TapDetector                         => self.parse_tap_detector(body),
-            StepCounter                         => self.parse_step_counter(body),
-            SignificantMotion                   => self.parse_significant_motion(body),
-            StabilityClassifier                 => self.parse_stability_classifier(body),
-            RawAccelerometer                    => self.parse_raw_accelerometer(body),
-            RawGyroscope                        => self.parse_raw_gyroscope(body),
-            RawMagnetometer                     => self.parse_raw_magnetometer(body),
-            SAR                                 => Err(SensorError::MalformedPacket),
-            StepDetector                        => self.parse_step_detector(body),
-            ShakeDetector                       => self.parse_shake_detector(body),
-            FlipDetector                        => self.parse_flip_detector(body),
-            PickupDetector                      => self.parse_pickup_detector(body),
-            StabilityDetector                   => self.parse_stability_detector(body),
-            PersonalActivityClassifier          => todo!(),
-            SleepDetector                       => self.parse_sleep_detector(body),
-            TiltDetector                        => self.parse_tilt_detector(body),
-            PocketDetector                      => self.parse_pocket_detector(body),
-            CircleDetector                      => self.parse_circle_detector(body),
-            HeartRateMonitor                    => self.parse_heart_rate_monitor(body),
-            ARVRStabilizedRotationVector        => self.parse_arvr_stabilized_rotation_vector(body),
-            ARVRStabilizedGameRotationVector    => self.parse_arvr_stabilized_game_rotation_vector(body),
-        }
+    let sensor_report = body[0]
+        .try_into()
+        .map_err(|_| SensorError::MalformedPacket)?;
+    match sensor_report {
+        Accelerometer                       => parse_accelerometer(body),
+        Gyroscope                           => parse_gyroscope(body),
+        MagneticField                       => parse_magnetic_field(body),
+        LinearAcceleration                  => parse_linear_acceleration(body),
+        RotationVector                      => parse_rotation_vector(body),
+        Gravity                             => parse_gravity(body),
+        UncalibratedGyroscope               => parse_uncalibrated_gyroscope(body),
+        GameRotationVector                  => parse_game_rotation_vector(body),
+        GeomagneticRotationVector           => parse_geomagnetic_rotation_vector(body),
+        Pressure                            => parse_pressure(body),
+        AmbientLight                        => parse_ambient_light(body),
+        Humidity                            => parse_humidity(body),
+        Proximity                           => parse_proximity(body),
+        Temperature                         => parse_temperature(body),
+        UncalibratedMagneticField           => parse_uncalibrated_magnetic_field(body),
+        TapDetector                         => parse_tap_detector(body),
+        StepCounter                         => parse_step_counter(body),
+        SignificantMotion                   => parse_significant_motion(body),
+        StabilityClassifier                 => parse_stability_classifier(body),
+        RawAccelerometer                    => parse_raw_accelerometer(body),
+        RawGyroscope                        => parse_raw_gyroscope(body),
+        RawMagnetometer                     => parse_raw_magnetometer(body),
+        SAR                                 => Err(SensorError::MalformedPacket),
+        StepDetector                        => parse_step_detector(body),
+        ShakeDetector                       => parse_shake_detector(body),
+        FlipDetector                        => parse_flip_detector(body),
+        PickupDetector                      => parse_pickup_detector(body),
+        StabilityDetector                   => parse_stability_detector(body),
+        PersonalActivityClassifier          => todo!(),
+        SleepDetector                       => parse_sleep_detector(body),
+        TiltDetector                        => parse_tilt_detector(body),
+        PocketDetector                      => parse_pocket_detector(body),
+        CircleDetector                      => parse_circle_detector(body),
+        HeartRateMonitor                    => parse_heart_rate_monitor(body),
+        ARVRStabilizedRotationVector        => parse_arvr_stabilized_rotation_vector(body),
+        ARVRStabilizedGameRotationVector    => parse_arvr_stabilized_game_rotation_vector(body),
+    }
+}
+
+fn parse_accelerometer<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < report_lengths::ACCELEROMETER {
+        return Err(SensorError::MalformedPacket)
+    }
+    Ok(SensorReport::Accelerometer(parse_vec3::<IE, 8, 4>(body)?))
+}
+
+fn parse_gyroscope<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < report_lengths::GYROSCOPE {
+        return Err(SensorError::MalformedPacket)
+    }
+    Ok(SensorReport::Gyroscope(parse_vec3::<IE, 8, 4>(body)?))
+}
+
+fn parse_magnetic_field<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < report_lengths::MAGNETIC_FIELD {
+        return Err(SensorError::MalformedPacket)
+    }
+    Ok(SensorReport::MagneticField(parse_vec3::<IE, 4, 4>(body)?))
+}
+
+fn parse_linear_acceleration<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < 10 {
+        return Err(SensorError::MalformedPacket)
+    }
+    Ok(SensorReport::LinearAcceleration(parse_vec3::<IE, 8, 4>(body)?))
+}
+
+fn parse_rotation_vector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < 14 {
+        return Err(SensorError::MalformedPacket)
     }
 
-    fn parse_accelerometer(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 16 {
-            return Err(SensorError::MalformedPacket)
-        }
-        self.accelerometer = parse_vec3::<IE, 8, 4>(body)?;
-        Ok(())
+    let quaternions = rotation_vector_helper::<IE, 14, 4>(body)?;
+
+    let accuracy = read_i16_le(body, 12)?;
+    let accuracy = q_to_f32::<12>(accuracy as i32);
+
+    Ok(SensorReport::RotationVector { quaternions, accuracy })
+}
+
+fn parse_gravity<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < 10 {
+        return Err(SensorError::MalformedPacket)
+    }
+    Ok(SensorReport::Gravity(parse_vec3::<IE, 8, 4>(body)?))
+}
+
+fn parse_uncalibrated_gyroscope<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < 16 {
+        return Err(SensorError::MalformedPacket)
     }
 
-    fn parse_gyroscope(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 10 {
-            return Err(SensorError::MalformedPacket)
-        }
-        self.gyroscope = parse_vec3::<IE, 9, 4>(body)?;
-        Ok(())
+    let values = parse_vec3::<IE, 9, 4>(body)?;
+    let bias = parse_vec3::<IE, 9, 10>(body)?;
+
+    Ok(SensorReport::UncalibratedGyroscope { values, bias })
+}
+
+fn parse_game_rotation_vector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < 12 {
+        return Err(SensorError::MalformedPacket)
+    }
+    Ok(SensorReport::GameRotationVector(rotation_vector_helper::<IE, 14, 4>(body)?))
+}
+
+fn parse_geomagnetic_rotation_vector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < 14 {
+        return Err(SensorError::MalformedPacket)
     }
 
-    fn parse_magnetic_field(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 10 {
-            return Err(SensorError::MalformedPacket)
-        }
-        self.magnetic_field = parse_vec3::<IE, 4, 4>(body)?;
-        Ok(())
+    let quaternions = rotation_vector_helper::<IE, 14, 4>(body)?;
+
+    let accuracy = read_i16_le(body, 12)?;
+    let accuracy = q_to_f32::<12>(accuracy as i32);
+
+    Ok(SensorReport::GeomagneticRotationVector { quaternions, accuracy })
+}
+
+fn parse_pressure<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < 8 {
+        return Err(SensorError::MalformedPacket)
     }
 
-    fn parse_linear_acceleration(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 10 {
-            return Err(SensorError::MalformedPacket)
-        }
-        self.linear_acceleration = parse_vec3::<IE, 8, 4>(body)?;
-        Ok(())
+    let value = read_u32_le(body, 4)?;
+    let value = unsigned_q_to_f32::<20>(value);
+
+    Ok(SensorReport::Pressure(value))
+}
+
+fn parse_ambient_light<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < 8 {
+        return Err(SensorError::MalformedPacket)
     }
 
-    fn parse_rotation_vector(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 14 {
-            return Err(SensorError::MalformedPacket)
-        }
+    let value = read_u32_le(body, 4)?;
+    let value = unsigned_q_to_f32::<8>(value);
 
-        self.rotation_vector = rotation_vector_helper::<IE, 14, 4>(body)?;
+    Ok(SensorReport::AmbientLight(value))
+}
 
-        let accuracy = read_i16_le(body, 12)?;
-        self.rotation_vector_accuracy = q_to_f32::<12>(accuracy as i32);
-
-        Ok(())
+fn parse_humidity<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < 6 {
+        return Err(SensorError::MalformedPacket)
     }
 
-    fn parse_gravity(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 10 {
-            return Err(SensorError::MalformedPacket)
-        }
-        self.gravity = parse_vec3::<IE, 8, 4>(body)?;
-        Ok(())
+    let value = read_i16_le(body, 4)?;
+    let value = q_to_f32::<8>(value as i32);
+
+    Ok(SensorReport::Humidity(value))
+}
+
+fn parse_proximity<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < 6 {
+        return Err(SensorError::MalformedPacket)
     }
 
-    fn parse_uncalibrated_gyroscope(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 16 {
-            return Err(SensorError::MalformedPacket)
-        }
+    let value = read_i16_le(body, 4)?;
+    let value = q_to_f32::<4>(value as i32);
 
-        self.uncalibrated_gyroscope = parse_vec3::<IE, 9, 4>(body)?;
+    Ok(SensorReport::Proximity(value))
+}
 
-        self.uncalibrated_gyroscope_bias = parse_vec3::<IE, 9, 10>(body)?;
-
-        Ok(())
+fn parse_temperature<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < 6 {
+        return Err(SensorError::MalformedPacket)
     }
 
-    fn parse_game_rotation_vector(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 12 {
-            return Err(SensorError::MalformedPacket)
-        }
+    let value = read_i16_le(body, 4)?;
+    let value = q_to_f32::<7>(value as i32);
 
-        self.game_rotation_vector = rotation_vector_helper::<IE, 14, 4>(body)?;
-        Ok(())
+    Ok(SensorReport::Temperature(value))
+}
+
+fn parse_uncalibrated_magnetic_field<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < 16 {
+        return Err(SensorError::MalformedPacket)
     }
 
-    fn parse_geomagnetic_rotation_vector(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 14 {
-            return Err(SensorError::MalformedPacket)
-        }
+    let values = parse_vec3::<IE, 4, 4>(body)?;
+    let bias = parse_vec3::<IE, 4, 10>(body)?;
 
-        self.geomagnetic_rotation_vector = rotation_vector_helper::<IE, 14, 4>(body)?;
+    Ok(SensorReport::UncalibratedMagneticField { values, bias })
+}
 
-        let accuracy = read_i16_le(body, 12)?;
-        self.geomagnetic_rotation_vector_accuracy = q_to_f32::<12>(accuracy as i32);
-
-        Ok(())
+fn parse_tap_detector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < 5 {
+        return Err(SensorError::MalformedPacket)
     }
 
-    fn parse_pressure(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 8 {
-            return Err(SensorError::MalformedPacket)
-        }
+    Ok(SensorReport::TapDetector(body[4]))
+}
 
-        let value = read_u32_le(body, 4)?;
-        self.pressure = unsigned_q_to_f32::<20>(value);
-
-        Ok(())
+fn parse_step_counter<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < 12 {
+        return Err(SensorError::MalformedPacket)
     }
 
-    fn parse_ambient_light(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 8 {
-            return Err(SensorError::MalformedPacket)
-        }
+    let latency = read_u32_le(body, 4)?;
+    let count = read_u16_le(body, 8)?;
 
-        let value = read_u32_le(body, 4)?;
-        self.ambient_light = unsigned_q_to_f32::<8>(value);
+    Ok(SensorReport::Steps { count, latency })
+}
 
-        Ok(())
+fn parse_significant_motion<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < 6 {
+        return Err(SensorError::MalformedPacket)
     }
 
-    fn parse_humidity(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 6 {
-            return Err(SensorError::MalformedPacket)
-        }
+    let value = read_i16_le(body, 4)?;
+    Ok(SensorReport::SignificantMotion(value == 1))
+}
 
-        let value = read_i16_le(body, 4)?;
-        self.humidity = q_to_f32::<8>(value as i32);
-
-        Ok(())
+fn parse_stability_classifier<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < 6 {
+        return Err(SensorError::MalformedPacket)
     }
 
-    fn parse_proximity(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 6 {
-            return Err(SensorError::MalformedPacket)
-        }
+    let value = body[4];
+    let stability = value.try_into().map_err(|_| SensorError::MalformedPacket)?;
 
-        let value = read_i16_le(body, 4)?;
-        self.proximity = q_to_f32::<4>(value as i32);
+    Ok(SensorReport::Stability(stability))
+}
 
-        Ok(())
+fn parse_raw_accelerometer<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < 16 {
+        return Err(SensorError::MalformedPacket)
     }
 
-    fn parse_temperature(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 6 {
-            return Err(SensorError::MalformedPacket)
-        }
+    let mut values = [0; 3];
 
-        let value = read_i16_le(body, 4)?;
-        self.temperature = q_to_f32::<7>(value as i32);
-
-        Ok(())
+    for i in 0..3 {
+        let start = 4 + 2*i;
+        values[i] = read_i16_le(body, start)?;
     }
 
-    fn parse_uncalibrated_magnetic_field(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 16 {
-            return Err(SensorError::MalformedPacket)
-        }
+    let timestamp = read_u32_le(body, 12)?;
 
-        self.uncalibrated_magnetic_field = parse_vec3::<IE, 4, 4>(body)?;
+    Ok(SensorReport::RawAccelerometer { values, timestamp })
+}
 
-        self.uncalibrated_magnetic_field_bias = parse_vec3::<IE, 4, 10>(body)?;
-
-        Ok(())
+fn parse_raw_gyroscope<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < 16 {
+        return Err(SensorError::MalformedPacket)
     }
 
-    fn parse_tap_detector(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 5 {
-            return Err(SensorError::MalformedPacket)
-        }
-
-        self.tap_detector = body[4];
-
-        Ok(())
+    let mut values = [0; 3];
+    for i in 0..3 {
+        let start = 4 + 2*i;
+        values[i] = read_i16_le(body, start)?;
     }
 
-    fn parse_step_counter(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 12 {
-            return Err(SensorError::MalformedPacket)
-        }
+    let temperature = read_u16_le(body, 10)?;
+    let timestamp = read_u32_le(body, 12)?;
 
-        self.step_latency = read_u32_le(body, 4)?;
-        self.steps = read_u16_le(body, 8)?;
-        Ok(())
+    Ok(SensorReport::RawGyroscope { values, temperature, timestamp })
+}
+
+fn parse_raw_magnetometer<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < 16 {
+        return Err(SensorError::MalformedPacket)
     }
 
-    fn parse_significant_motion(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 6 {
-            return Err(SensorError::MalformedPacket)
-        }
-
-        let value = read_i16_le(body, 4)?;
-        self.significant_motion = value == 1;
-        Ok(())
+    let mut values = [0; 3];
+    for i in 0..3 {
+        let start = 4 + 2*i;
+        values[i] = read_i16_le(body, start)?;
     }
 
-    fn parse_stability_classifier(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 6 {
-            return Err(SensorError::MalformedPacket)
-        }
+    let timestamp = read_u32_le(body, 12)?;
 
-        let value = body[4];
-        self.stability = value.try_into().map_err(|_| SensorError::MalformedPacket)?;
-        Ok(())
+    Ok(SensorReport::RawMagnetometer { values, timestamp })
+}
+
+fn parse_step_detector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < 5 {
+        return Err(SensorError::MalformedPacket)
     }
 
-    fn parse_raw_accelerometer(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 16 {
-            return Err(SensorError::MalformedPacket)
-        }
+    Ok(SensorReport::StepDetector(read_u32_le(body, 4)?))
+}
 
-        for i in 0..3 {
-            let start = 4 + 2*i;
-            self.raw_accelerometer[i] = read_i16_le(body, start)?;
-        }
-
-        self.raw_accelerometer_timestamp = read_u32_le(body, 12)?;
-
-        Ok(())
+fn parse_shake_detector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < 6 {
+        return Err(SensorError::MalformedPacket)
     }
 
-    fn parse_raw_gyroscope(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 16 {
-            return Err(SensorError::MalformedPacket)
-        }
+    let value = read_u16_le(body, 4)? as u8;
+    Ok(SensorReport::Shake(Shake::from_bits_truncate(value)))
+}
 
-        for i in 0..3 {
-            let start = 4 + 2*i;
-            self.raw_gyroscope[i] = read_i16_le(body, start)?;
-        }
+fn parse_flip_detector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < 6 {
+        return Err(SensorError::MalformedPacket)
+    }
+    let value = read_u16_le(body, 4)? as u8;
+    Ok(SensorReport::Flip(value == 1))
+}
 
-        self.raw_gyroscope_temperature = read_u16_le(body, 10)?;
-
-        self.raw_gyroscope_timestamp = read_u32_le(body, 12)?;
-
-        Ok(())
+fn parse_pickup_detector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < 6 {
+        return Err(SensorError::MalformedPacket)
     }
 
-    fn parse_raw_magnetometer(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 16 {
-            return Err(SensorError::MalformedPacket)
-        }
+    let value = read_u16_le(body, 4)? as u8;
+    let pickup = Pickup::try_from(value).map_err(|_| SensorError::MalformedPacket)?;
 
-        for i in 0..3 {
-            let start = 4 + 2*i;
-            self.raw_magnetometer[i] = read_i16_le(body, start)?;
-        }
+    Ok(SensorReport::Pickup(pickup))
+}
 
-        self.raw_magnetometer_timestamp = read_u32_le(body, 12)?;
-
-        Ok(())
+fn parse_stability_detector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < 6 {
+        return Err(SensorError::MalformedPacket)
     }
 
-    fn parse_step_detector(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 5 {
-            return Err(SensorError::MalformedPacket)
-        }
+    let value = read_u16_le(body, 4)? as u8;
+    Ok(SensorReport::Stable(value == 1))
+}
 
-        self.step_detector_latency = read_u32_le(body, 4)?;
-        Ok(())
+fn parse_personal_activity_classifier<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < 16 {
+        return Err(SensorError::MalformedPacket)
     }
 
-    fn parse_shake_detector(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 6 {
-            return Err(SensorError::MalformedPacket)
-        }
+    todo!()
+}
 
-        let value = read_u16_le(body, 4)? as u8;
-        self.shake = Shake::from_bits_truncate(value);
-        Ok(())
+fn parse_sleep_detector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < 6 {
+        return Err(SensorError::MalformedPacket)
     }
 
-    fn parse_flip_detector(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 6 {
-            return Err(SensorError::MalformedPacket)
-        }
-        let value = read_u16_le(body, 4)? as u8;
-        self.flip = value == 1;
-        Ok(())
+    let value = body[4];
+    let sleep_state = SleepState::try_from(value).map_err(|_| SensorError::MalformedPacket)?;
+
+    Ok(SensorReport::SleepState(sleep_state))
+}
+
+fn parse_tilt_detector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < 6 {
+        return Err(SensorError::MalformedPacket)
     }
 
-    fn parse_pickup_detector(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 6 {
-            return Err(SensorError::MalformedPacket)
-        }
+    let value = read_u16_le(body, 4)?;
+    Ok(SensorReport::Tilt(value == 1))
+}
 
-        let value = read_u16_le(body, 4)? as u8;
-        self.pickup = Pickup::try_from(value).map_err(|_| SensorError::MalformedPacket)?;
-        Ok(())
+fn parse_pocket_detector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < 6 {
+        return Err(SensorError::MalformedPacket)
     }
 
-    fn parse_stability_detector(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 6 {
-            return Err(SensorError::MalformedPacket)
-        }
+    let value = read_u16_le(body, 4)?;
+    Ok(SensorReport::InPocket(value == 1))
+}
 
-        let value = read_u16_le(body, 4)? as u8;
-        self.stable = value == 1;
-        Ok(())
+fn parse_circle_detector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < 6 {
+        return Err(SensorError::MalformedPacket)
     }
 
-    fn parse_personal_activity_classifier(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 16 {
-            return Err(SensorError::MalformedPacket)
-        }
+    let value = read_u16_le(body, 4)?;
+    Ok(SensorReport::Circle(value == 1))
+}
 
-        todo!()
+fn parse_heart_rate_monitor<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+    if body.len() < 6 {
+        return Err(SensorError::MalformedPacket)
     }
 
-    fn parse_sleep_detector(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 6 {
-            return Err(SensorError::MalformedPacket)
-        }
+    Ok(SensorReport::HeartRate(read_u16_le(body, 4)?))
+}
 
-        let value = body[4];
-        self.sleep_state = SleepState::try_from(value).map_err(|_| SensorError::MalformedPacket)?;
-        Ok(())
+fn parse_arvr_stabilized_rotation_vector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> 
+{
+    if body.len() < 14 {
+        return Err(SensorError::MalformedPacket)
     }
 
-    fn parse_tilt_detector(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 6 {
-            return Err(SensorError::MalformedPacket)
-        }
+    let quaternions = rotation_vector_helper::<IE, 14, 4>(body)?;
 
-        let value = read_u16_le(body, 4)?;
-        self.tilt = value == 1;
-        Ok(())
+    let accuracy = read_i16_le(body, 12)?;
+    let accuracy = q_to_f32::<12>(accuracy as i32);
+
+    Ok(SensorReport::ARVRStabilizedRotationVector { quaternions, accuracy })
+}
+
+fn parse_arvr_stabilized_game_rotation_vector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> 
+{   
+    if body.len() < 12 {
+        return Err(SensorError::MalformedPacket)
     }
 
-    fn parse_pocket_detector(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 6 {
-            return Err(SensorError::MalformedPacket)
-        }
-
-        let value = read_u16_le(body, 4)?;
-        self.in_pocket = value == 1;
-        Ok(())
-    }
-
-    fn parse_circle_detector(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 6 {
-            return Err(SensorError::MalformedPacket)
-        }
-
-        let value = read_u16_le(body, 4)?;
-        self.circle = value == 1;
-        Ok(())
-    }
-
-    fn parse_heart_rate_monitor(&mut self, body: &[u8]) -> Result<(), SensorError<IE>> {
-        if body.len() < 6 {
-            return Err(SensorError::MalformedPacket)
-        }
-
-        self.heart_rate = read_u16_le(body, 4)?;
-        Ok(())
-    }
-
-    fn parse_arvr_stabilized_rotation_vector(
-        &mut self,
-        body: &[u8]
-    ) -> Result<(), SensorError<IE>> 
-    {
-        if body.len() < 14 {
-            return Err(SensorError::MalformedPacket)
-        }
-
-        self.arvr_stabilized_rotation_vector = rotation_vector_helper::<IE, 14, 4>(body)?;
-
-        let accuracy = read_i16_le(body, 12)?;
-        self.arvr_stabilized_rotation_vector_accuracy = q_to_f32::<12>(accuracy as i32);
-
-        Ok(())
-    }
-
-    fn parse_arvr_stabilized_game_rotation_vector(
-        &mut self,
-        body: &[u8]
-    ) -> Result<(), SensorError<IE>> 
-    {   
-        if body.len() < 12 {
-            return Err(SensorError::MalformedPacket)
-        }
-
-        self.arvr_stabilized_game_rotation_vector = rotation_vector_helper::<IE, 14, 4>(body)?;
-        Ok(())
-    }
+    let quaternions = rotation_vector_helper::<IE, 14, 4>(body)?;
+    Ok(SensorReport::ARVRStabilizedGameRotationVector(quaternions))
 }
