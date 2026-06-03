@@ -13,12 +13,14 @@ impl TryFrom<u8> for Channel {
     type Error = ();
 
     fn try_from(value: u8) -> Result<Self, Self::Error> {
+        use Channel::*;
         match value {
-            0..6 => unsafe {
-                // SAFETY:
-                // Every value above is matched to an enum variant
-                Ok(core::mem::transmute(value))
-            }
+            0 => Ok(Command),
+            1 => Ok(Executable),
+            2 => Ok(Control),
+            3 => Ok(InputReports),
+            4 => Ok(WakeInputReports),
+            5 => Ok(GyroRotationVector),
             _ => Err(())
         }
     }

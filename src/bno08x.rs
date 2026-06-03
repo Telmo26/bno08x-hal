@@ -1,6 +1,6 @@
 use core::error::Error;
 
-use crate::{bno08x::{channel::Channel, report_iterator::ReportIterator}, common::{HEADER_SIZE, parse_header}, shtp_interface::ShtpInterface};
+use crate::{bno08x::{channel::Channel, report_iterator::ReportIterator, sensor::FeatureFlags}, common::{HEADER_SIZE, parse_header}, shtp_interface::ShtpInterface};
 
 mod sensor;
 mod sensor_report;
@@ -85,18 +85,42 @@ where
             .map_err(|e| SensorError::InterfaceError(e))
     }
 
-    pub async fn enable_sensor_report(
+    pub async fn enable_simplified_sensor_report(
+        &mut self,
+        report: Sensor,
+        interval_ms: u16
+    ) -> Result<(), SensorError<IE>> {
+        self.enable_full_sensor_report(
+            report, 
+            FeatureFlags::empty(), 
+            0, 
+            interval_ms, 
+            0, 
+            0
+        ).await
+    }
+
+    pub async fn enable_full_sensor_report(
         &mut self, 
         report: Sensor,
+        feature_flags: FeatureFlags,
+        change_sensitivity: u16,
         interval_ms: u16,
+        batch_interval_ms: u16,
+        sensor_specific: u32,
     ) -> Result<(), SensorError<IE>> {
         let interval_micro = interval_ms as u32 * 1000;
+        let batch_interval_micro = batch_interval_ms as u32 * 1000;
 
         let mut body = [0u8; 17];
 
         body[0] = 0xFD; // Set Feature command
         body[1] = report.into(); // Feature Report ID
+        body[2] = feature_flags.bits();
+        body[3..5].copy_from_slice(&change_sensitivity.to_le_bytes());
         body[5..9].copy_from_slice(&interval_micro.to_le_bytes());
+        body[9..13].copy_from_slice(&batch_interval_micro.to_le_bytes());
+        body[13..17].copy_from_slice(&sensor_specific.to_le_bytes());
         
         self.send_message(2, &body).await
     }

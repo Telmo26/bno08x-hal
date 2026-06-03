@@ -1,3 +1,5 @@
+use bitflags::bitflags;
+
 // Compile-time checks to ensure the values are correctly mapped
 const _: () = assert!(Sensor::StabilityDetector as u8 == 0x1C);
 const _: () = assert!(Sensor::HeartRateMonitor as u8 == 0x23);
@@ -63,5 +65,14 @@ impl TryFrom<u8> for Sensor {
             }),
             _ => Err(())
         }
+    }
+}
+
+bitflags! {
+    pub struct FeatureFlags: u8 {
+        const SENSITIVITY_TYPE = 0b0000_0001;
+        const SENSITIVITY_ENABLE = 0b0000_0010;
+        const WAKEUP_ENABLE = 0b0000_0100;
+        const ALAWYSON_ENABLE = 0b0000_1000;
     }
 }
