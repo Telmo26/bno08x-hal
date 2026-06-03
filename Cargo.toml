@@ -13,7 +13,7 @@ bitflags = "2.11.1"
 default = ["async"]
 rtt-debug = []
 sync = ["maybe-async/is_sync"]
-async = []
+async = ["embedded-hal-async"]
 
 [dev-dependencies]
 thiserror = "2.0.18"

@@ -38,12 +38,16 @@ pub(crate) fn read_i16_le<IE: Error>(buf: &[u8], offset: usize) -> Result<i16, S
     ))
 }
 
-#[inline(always)]
-pub(crate) fn read_i32_le<IE: Error>(buf: &[u8], offset: usize) -> Result<i32, SensorError<IE>> {
-    Ok(i32::from_le_bytes(buf[offset..offset+4]
-        .try_into()
-        .map_err(|_| SensorError::MalformedPacket)?
-    ))
+pub(crate) fn parse_header(packet: &[u8]) -> usize {
+    if packet.len() < HEADER_SIZE {
+        return 0; // This is an invalid packet
+    }
+
+    let header = &packet[0..HEADER_SIZE];
+
+    let length = u16::from_le_bytes([header[0], header[1] & 0x7F]);
+
+    length as usize
 }
 
 pub mod report_lengths {
