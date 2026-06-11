@@ -1,6 +1,8 @@
 use core::error::Error;
 
-use crate::{bno08x::{SensorError, sensor_report::{SensorReport, parse_input_report}}, shtp_interface::ShtpInterface};
+use defmt::dbg;
+
+use crate::{bno08x::{SensorError, input_report::{InputReport, parse_input_report}}, shtp_interface::ShtpInterface};
 
 #[derive(Debug)]
 pub struct ReportIterator<'a, IF, IE> 
@@ -37,7 +39,7 @@ where
         }
     }
 
-    pub async fn next(&mut self) -> Result<Option<SensorReport>, SensorError<IE>> {
+    pub async fn next(&mut self) -> Result<Option<InputReport>, SensorError<IE>> {
         if self.cursor >= self.bytes_read {
             if self.missing_bytes == 0 {
                 return Ok(None)

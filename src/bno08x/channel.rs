@@ -4,8 +4,8 @@ pub enum Channel {
     Command = 0,
     Executable,
     Control,
-    InputReports,
-    WakeInputReports,
+    InputReport,
+    WakeInputReport,
     GyroRotationVector
 }
 
@@ -18,8 +18,8 @@ impl TryFrom<u8> for Channel {
             0 => Ok(Command),
             1 => Ok(Executable),
             2 => Ok(Control),
-            3 => Ok(InputReports),
-            4 => Ok(WakeInputReports),
+            3 => Ok(InputReport),
+            4 => Ok(WakeInputReport),
             5 => Ok(GyroRotationVector),
             _ => Err(())
         }

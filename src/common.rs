@@ -24,7 +24,7 @@ pub(crate) fn read_u16_le<IE: Error>(buf: &[u8], offset: usize) -> Result<u16, S
 
 #[inline(always)]
 pub(crate) fn read_u32_le<IE: Error>(buf: &[u8], offset: usize) -> Result<u32, SensorError<IE>> {
-    Ok(u32::from_le_bytes(buf[offset..offset+2]
+    Ok(u32::from_le_bytes(buf[offset..offset+4]
         .try_into()
         .map_err(|_| SensorError::MalformedPacket)?
     ))
@@ -96,4 +96,8 @@ pub mod report_lengths {
     pub const RAW_ACCELEROMETER: usize = 16;
     pub const RAW_GYROSCOPE: usize = 16; 
     pub const RAW_MAGNETOMETER: usize = 16;
+
+    // Time stamp messages
+    pub const BASE_TIMESTAMP_REFERENCE: usize = 5;
+    pub const TIMESTAMP_REBASE: usize = 5;
 }

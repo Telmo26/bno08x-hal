@@ -2,10 +2,13 @@ use core::error::Error;
 
 use bitflags::bitflags;
 
-use crate::{bno08x::SensorError, common::{q_to_f32, read_i16_le, read_u16_le, read_u32_le, report_lengths, unsigned_q_to_f32}};
+mod report_iterator;
+pub use report_iterator::ReportIterator;
+
+use crate::{bno08x::SensorError, common::{q_to_f32, read_i16_le, read_u16_le, read_u32_le, report_lengths::{self, BASE_TIMESTAMP_REFERENCE, TIMESTAMP_REBASE}, unsigned_q_to_f32}};
 
 #[derive(Debug)]
-pub enum SensorReport {
+pub enum InputReport {
     Accelerometer([f32; 3]),
     Gyroscope([f32; 3]),
     MagneticField([f32; 3]),
@@ -19,7 +22,10 @@ pub enum SensorReport {
         values: [f32; 3],
         bias: [f32; 3],
     },
-    GameRotationVector([f32; 4]),
+    GameRotationVector {
+        quaternions: [f32; 4],
+        accuracy: u8
+    },
     GeomagneticRotationVector {
         quaternions: [f32; 4],
         accuracy: f32,
@@ -67,12 +73,14 @@ pub enum SensorReport {
         quaternions: [f32; 4],
         accuracy: f32,
     },
-    ARVRStabilizedGameRotationVector([f32; 4])
+    ARVRStabilizedGameRotationVector([f32; 4]),
+    BaseTimestampReference(u32),
+    TimestampRebase(u32),
 }
 
-impl SensorReport {
+impl InputReport {
     pub fn len(&self) -> usize {
-        use SensorReport::*;
+        use InputReport::*;
         use crate::common::report_lengths::*;
         match self {
             Accelerometer(_) => ACCELEROMETER,
@@ -82,7 +90,7 @@ impl SensorReport {
             RotationVector { .. } => ROTATION_VECTOR,
             Gravity(_) => GRAVITY,
             UncalibratedGyroscope { .. } => UNCALIBRATED_GYROSCOPE,
-            GameRotationVector(_) => GAME_ROTATION_VECTOR,
+            GameRotationVector { .. } => GAME_ROTATION_VECTOR,
             GeomagneticRotationVector { .. } => GEOMAGNETIC_ROTATION_VECTOR,
             Pressure(_) => PRESSURE,
             AmbientLight(_) => AMBIENT_LIGHT,
@@ -109,6 +117,8 @@ impl SensorReport {
             HeartRate(_) => HEART_RATE,
             ARVRStabilizedRotationVector { .. } => ARVR_STABILIZED_ROTATION_VECTOR,
             ARVRStabilizedGameRotationVector(_) => ARVR_STABILIZED_GAME_ROTATION_VECTOR,
+            BaseTimestampReference(_) => BASE_TIMESTAMP_REFERENCE,
+            TimestampRebase(_) => TIMESTAMP_REBASE
         }
     }
 }
@@ -223,9 +233,9 @@ fn rotation_vector_helper<IE: Error, const Q: u8, const OFFSET: usize>(
     Ok(result)
 }
 
-pub(super) fn parse_input_report<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>>
+pub(super) fn parse_input_report<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>>
 {
-    use super::Sensor::*;
+    use super::sensor::Sensor::*;
 
     let sensor_report = body[0]
         .try_into()
@@ -267,38 +277,40 @@ pub(super) fn parse_input_report<IE: Error>(body: &[u8]) -> Result<SensorReport,
         HeartRateMonitor                    => parse_heart_rate_monitor(body),
         ARVRStabilizedRotationVector        => parse_arvr_stabilized_rotation_vector(body),
         ARVRStabilizedGameRotationVector    => parse_arvr_stabilized_game_rotation_vector(body),
+        BaseTimestampReference              => parse_base_timestamp(body),
+        TimestampRebase                     => parse_timestamp_rebase(body),
     }
 }
 
-fn parse_accelerometer<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_accelerometer<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < report_lengths::ACCELEROMETER {
         return Err(SensorError::MalformedPacket)
     }
-    Ok(SensorReport::Accelerometer(parse_vec3::<IE, 8, 4>(body)?))
+    Ok(InputReport::Accelerometer(parse_vec3::<IE, 8, 4>(body)?))
 }
 
-fn parse_gyroscope<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_gyroscope<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < report_lengths::GYROSCOPE {
         return Err(SensorError::MalformedPacket)
     }
-    Ok(SensorReport::Gyroscope(parse_vec3::<IE, 8, 4>(body)?))
+    Ok(InputReport::Gyroscope(parse_vec3::<IE, 8, 4>(body)?))
 }
 
-fn parse_magnetic_field<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_magnetic_field<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < report_lengths::MAGNETIC_FIELD {
         return Err(SensorError::MalformedPacket)
     }
-    Ok(SensorReport::MagneticField(parse_vec3::<IE, 4, 4>(body)?))
+    Ok(InputReport::MagneticField(parse_vec3::<IE, 4, 4>(body)?))
 }
 
-fn parse_linear_acceleration<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_linear_acceleration<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < 10 {
         return Err(SensorError::MalformedPacket)
     }
-    Ok(SensorReport::LinearAcceleration(parse_vec3::<IE, 8, 4>(body)?))
+    Ok(InputReport::LinearAcceleration(parse_vec3::<IE, 8, 4>(body)?))
 }
 
-fn parse_rotation_vector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_rotation_vector<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < 14 {
         return Err(SensorError::MalformedPacket)
     }
@@ -308,17 +320,17 @@ fn parse_rotation_vector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorE
     let accuracy = read_i16_le(body, 12)?;
     let accuracy = q_to_f32::<12>(accuracy as i32);
 
-    Ok(SensorReport::RotationVector { quaternions, accuracy })
+    Ok(InputReport::RotationVector { quaternions, accuracy })
 }
 
-fn parse_gravity<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_gravity<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < 10 {
         return Err(SensorError::MalformedPacket)
     }
-    Ok(SensorReport::Gravity(parse_vec3::<IE, 8, 4>(body)?))
+    Ok(InputReport::Gravity(parse_vec3::<IE, 8, 4>(body)?))
 }
 
-fn parse_uncalibrated_gyroscope<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_uncalibrated_gyroscope<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < 16 {
         return Err(SensorError::MalformedPacket)
     }
@@ -326,17 +338,21 @@ fn parse_uncalibrated_gyroscope<IE: Error>(body: &[u8]) -> Result<SensorReport, 
     let values = parse_vec3::<IE, 9, 4>(body)?;
     let bias = parse_vec3::<IE, 9, 10>(body)?;
 
-    Ok(SensorReport::UncalibratedGyroscope { values, bias })
+    Ok(InputReport::UncalibratedGyroscope { values, bias })
 }
 
-fn parse_game_rotation_vector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_game_rotation_vector<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < 12 {
         return Err(SensorError::MalformedPacket)
     }
-    Ok(SensorReport::GameRotationVector(rotation_vector_helper::<IE, 14, 4>(body)?))
+    let accuracy = body[2] & 3;
+    let quaternions = rotation_vector_helper::<IE, 14, 4>(body)?;
+
+
+    Ok(InputReport::GameRotationVector { quaternions, accuracy })
 }
 
-fn parse_geomagnetic_rotation_vector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_geomagnetic_rotation_vector<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < 14 {
         return Err(SensorError::MalformedPacket)
     }
@@ -346,10 +362,10 @@ fn parse_geomagnetic_rotation_vector<IE: Error>(body: &[u8]) -> Result<SensorRep
     let accuracy = read_i16_le(body, 12)?;
     let accuracy = q_to_f32::<12>(accuracy as i32);
 
-    Ok(SensorReport::GeomagneticRotationVector { quaternions, accuracy })
+    Ok(InputReport::GeomagneticRotationVector { quaternions, accuracy })
 }
 
-fn parse_pressure<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_pressure<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < 8 {
         return Err(SensorError::MalformedPacket)
     }
@@ -357,10 +373,10 @@ fn parse_pressure<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE
     let value = read_u32_le(body, 4)?;
     let value = unsigned_q_to_f32::<20>(value);
 
-    Ok(SensorReport::Pressure(value))
+    Ok(InputReport::Pressure(value))
 }
 
-fn parse_ambient_light<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_ambient_light<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < 8 {
         return Err(SensorError::MalformedPacket)
     }
@@ -368,10 +384,10 @@ fn parse_ambient_light<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorErr
     let value = read_u32_le(body, 4)?;
     let value = unsigned_q_to_f32::<8>(value);
 
-    Ok(SensorReport::AmbientLight(value))
+    Ok(InputReport::AmbientLight(value))
 }
 
-fn parse_humidity<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_humidity<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < 6 {
         return Err(SensorError::MalformedPacket)
     }
@@ -379,10 +395,10 @@ fn parse_humidity<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE
     let value = read_i16_le(body, 4)?;
     let value = q_to_f32::<8>(value as i32);
 
-    Ok(SensorReport::Humidity(value))
+    Ok(InputReport::Humidity(value))
 }
 
-fn parse_proximity<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_proximity<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < 6 {
         return Err(SensorError::MalformedPacket)
     }
@@ -390,10 +406,10 @@ fn parse_proximity<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<I
     let value = read_i16_le(body, 4)?;
     let value = q_to_f32::<4>(value as i32);
 
-    Ok(SensorReport::Proximity(value))
+    Ok(InputReport::Proximity(value))
 }
 
-fn parse_temperature<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_temperature<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < 6 {
         return Err(SensorError::MalformedPacket)
     }
@@ -401,10 +417,10 @@ fn parse_temperature<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError
     let value = read_i16_le(body, 4)?;
     let value = q_to_f32::<7>(value as i32);
 
-    Ok(SensorReport::Temperature(value))
+    Ok(InputReport::Temperature(value))
 }
 
-fn parse_uncalibrated_magnetic_field<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_uncalibrated_magnetic_field<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < 16 {
         return Err(SensorError::MalformedPacket)
     }
@@ -412,18 +428,18 @@ fn parse_uncalibrated_magnetic_field<IE: Error>(body: &[u8]) -> Result<SensorRep
     let values = parse_vec3::<IE, 4, 4>(body)?;
     let bias = parse_vec3::<IE, 4, 10>(body)?;
 
-    Ok(SensorReport::UncalibratedMagneticField { values, bias })
+    Ok(InputReport::UncalibratedMagneticField { values, bias })
 }
 
-fn parse_tap_detector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_tap_detector<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < 5 {
         return Err(SensorError::MalformedPacket)
     }
 
-    Ok(SensorReport::TapDetector(body[4]))
+    Ok(InputReport::TapDetector(body[4]))
 }
 
-fn parse_step_counter<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_step_counter<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < 12 {
         return Err(SensorError::MalformedPacket)
     }
@@ -431,19 +447,19 @@ fn parse_step_counter<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorErro
     let latency = read_u32_le(body, 4)?;
     let count = read_u16_le(body, 8)?;
 
-    Ok(SensorReport::Steps { count, latency })
+    Ok(InputReport::Steps { count, latency })
 }
 
-fn parse_significant_motion<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_significant_motion<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < 6 {
         return Err(SensorError::MalformedPacket)
     }
 
     let value = read_i16_le(body, 4)?;
-    Ok(SensorReport::SignificantMotion(value == 1))
+    Ok(InputReport::SignificantMotion(value == 1))
 }
 
-fn parse_stability_classifier<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_stability_classifier<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < 6 {
         return Err(SensorError::MalformedPacket)
     }
@@ -451,10 +467,10 @@ fn parse_stability_classifier<IE: Error>(body: &[u8]) -> Result<SensorReport, Se
     let value = body[4];
     let stability = value.try_into().map_err(|_| SensorError::MalformedPacket)?;
 
-    Ok(SensorReport::Stability(stability))
+    Ok(InputReport::Stability(stability))
 }
 
-fn parse_raw_accelerometer<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_raw_accelerometer<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < 16 {
         return Err(SensorError::MalformedPacket)
     }
@@ -468,10 +484,10 @@ fn parse_raw_accelerometer<IE: Error>(body: &[u8]) -> Result<SensorReport, Senso
 
     let timestamp = read_u32_le(body, 12)?;
 
-    Ok(SensorReport::RawAccelerometer { values, timestamp })
+    Ok(InputReport::RawAccelerometer { values, timestamp })
 }
 
-fn parse_raw_gyroscope<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_raw_gyroscope<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < 16 {
         return Err(SensorError::MalformedPacket)
     }
@@ -485,10 +501,10 @@ fn parse_raw_gyroscope<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorErr
     let temperature = read_u16_le(body, 10)?;
     let timestamp = read_u32_le(body, 12)?;
 
-    Ok(SensorReport::RawGyroscope { values, temperature, timestamp })
+    Ok(InputReport::RawGyroscope { values, temperature, timestamp })
 }
 
-fn parse_raw_magnetometer<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_raw_magnetometer<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < 16 {
         return Err(SensorError::MalformedPacket)
     }
@@ -501,35 +517,35 @@ fn parse_raw_magnetometer<IE: Error>(body: &[u8]) -> Result<SensorReport, Sensor
 
     let timestamp = read_u32_le(body, 12)?;
 
-    Ok(SensorReport::RawMagnetometer { values, timestamp })
+    Ok(InputReport::RawMagnetometer { values, timestamp })
 }
 
-fn parse_step_detector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_step_detector<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < 5 {
         return Err(SensorError::MalformedPacket)
     }
 
-    Ok(SensorReport::StepDetector(read_u32_le(body, 4)?))
+    Ok(InputReport::StepDetector(read_u32_le(body, 4)?))
 }
 
-fn parse_shake_detector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_shake_detector<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < 6 {
         return Err(SensorError::MalformedPacket)
     }
 
     let value = read_u16_le(body, 4)? as u8;
-    Ok(SensorReport::Shake(Shake::from_bits_truncate(value)))
+    Ok(InputReport::Shake(Shake::from_bits_truncate(value)))
 }
 
-fn parse_flip_detector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_flip_detector<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < 6 {
         return Err(SensorError::MalformedPacket)
     }
     let value = read_u16_le(body, 4)? as u8;
-    Ok(SensorReport::Flip(value == 1))
+    Ok(InputReport::Flip(value == 1))
 }
 
-fn parse_pickup_detector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_pickup_detector<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < 6 {
         return Err(SensorError::MalformedPacket)
     }
@@ -537,19 +553,19 @@ fn parse_pickup_detector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorE
     let value = read_u16_le(body, 4)? as u8;
     let pickup = Pickup::try_from(value).map_err(|_| SensorError::MalformedPacket)?;
 
-    Ok(SensorReport::Pickup(pickup))
+    Ok(InputReport::Pickup(pickup))
 }
 
-fn parse_stability_detector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_stability_detector<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < 6 {
         return Err(SensorError::MalformedPacket)
     }
 
     let value = read_u16_le(body, 4)? as u8;
-    Ok(SensorReport::Stable(value == 1))
+    Ok(InputReport::Stable(value == 1))
 }
 
-fn parse_personal_activity_classifier<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_personal_activity_classifier<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < 16 {
         return Err(SensorError::MalformedPacket)
     }
@@ -557,7 +573,7 @@ fn parse_personal_activity_classifier<IE: Error>(body: &[u8]) -> Result<SensorRe
     todo!()
 }
 
-fn parse_sleep_detector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_sleep_detector<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < 6 {
         return Err(SensorError::MalformedPacket)
     }
@@ -565,45 +581,45 @@ fn parse_sleep_detector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorEr
     let value = body[4];
     let sleep_state = SleepState::try_from(value).map_err(|_| SensorError::MalformedPacket)?;
 
-    Ok(SensorReport::SleepState(sleep_state))
+    Ok(InputReport::SleepState(sleep_state))
 }
 
-fn parse_tilt_detector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_tilt_detector<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < 6 {
         return Err(SensorError::MalformedPacket)
     }
 
     let value = read_u16_le(body, 4)?;
-    Ok(SensorReport::Tilt(value == 1))
+    Ok(InputReport::Tilt(value == 1))
 }
 
-fn parse_pocket_detector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_pocket_detector<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < 6 {
         return Err(SensorError::MalformedPacket)
     }
 
     let value = read_u16_le(body, 4)?;
-    Ok(SensorReport::InPocket(value == 1))
+    Ok(InputReport::InPocket(value == 1))
 }
 
-fn parse_circle_detector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_circle_detector<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < 6 {
         return Err(SensorError::MalformedPacket)
     }
 
     let value = read_u16_le(body, 4)?;
-    Ok(SensorReport::Circle(value == 1))
+    Ok(InputReport::Circle(value == 1))
 }
 
-fn parse_heart_rate_monitor<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> {
+fn parse_heart_rate_monitor<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
     if body.len() < 6 {
         return Err(SensorError::MalformedPacket)
     }
 
-    Ok(SensorReport::HeartRate(read_u16_le(body, 4)?))
+    Ok(InputReport::HeartRate(read_u16_le(body, 4)?))
 }
 
-fn parse_arvr_stabilized_rotation_vector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> 
+fn parse_arvr_stabilized_rotation_vector<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> 
 {
     if body.len() < 14 {
         return Err(SensorError::MalformedPacket)
@@ -614,15 +630,33 @@ fn parse_arvr_stabilized_rotation_vector<IE: Error>(body: &[u8]) -> Result<Senso
     let accuracy = read_i16_le(body, 12)?;
     let accuracy = q_to_f32::<12>(accuracy as i32);
 
-    Ok(SensorReport::ARVRStabilizedRotationVector { quaternions, accuracy })
+    Ok(InputReport::ARVRStabilizedRotationVector { quaternions, accuracy })
 }
 
-fn parse_arvr_stabilized_game_rotation_vector<IE: Error>(body: &[u8]) -> Result<SensorReport, SensorError<IE>> 
+fn parse_arvr_stabilized_game_rotation_vector<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> 
 {   
     if body.len() < 12 {
         return Err(SensorError::MalformedPacket)
     }
 
     let quaternions = rotation_vector_helper::<IE, 14, 4>(body)?;
-    Ok(SensorReport::ARVRStabilizedGameRotationVector(quaternions))
+    Ok(InputReport::ARVRStabilizedGameRotationVector(quaternions))
+}
+
+fn parse_base_timestamp<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
+    if body.len() < BASE_TIMESTAMP_REFERENCE {
+        return Err(SensorError::MalformedPacket)
+    }
+
+    let base_delta = read_u32_le(body, 1)?;
+    Ok(InputReport::BaseTimestampReference(base_delta))
+}
+
+fn parse_timestamp_rebase<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
+    if body.len() < TIMESTAMP_REBASE {
+        return Err(SensorError::MalformedPacket)
+    }
+
+    let rebase_delta = read_u32_le(body, 1)?;
+    Ok(InputReport::TimestampRebase(rebase_delta))
 }

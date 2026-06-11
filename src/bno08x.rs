@@ -1,54 +1,112 @@
-use core::error::Error;
+use core::{error::Error, marker::PhantomData};
 
-use crate::{bno08x::{channel::Channel, report_iterator::ReportIterator, sensor::FeatureFlags}, common::{HEADER_SIZE, parse_header}, shtp_interface::ShtpInterface};
+use defmt::dbg;
 
-mod sensor;
-mod sensor_report;
-mod report_iterator;
+use crate::{bno08x::{channel::Channel, sensor::{FeatureFlags, Sensor}}, common::{HEADER_SIZE, parse_header}, shtp_interface::ShtpInterface};
+
+pub mod sensor;
+mod input_report;
 mod channel;
-
-use self::{
-    sensor::Sensor
-};
+mod control;
 
 pub use {
-    sensor_report::*,
+    input_report::{InputReport, ReportIterator},
+    control::{Command, ControlResponse},
 };
 
+pub struct Ready {}
+pub struct NotReady {}
+
+// Internal constants for clarity
 const MAX_SIZE_SEND_MESSAGE: usize = 64;
 const NB_CHANNEL: usize = 6;
 
+// The unified error struct of the sensor
 #[derive(Debug)]
 pub enum SensorError<IE: Error> {
     // Error originating from the communication ShtpInterface
     InterfaceError(IE),
     // Error when receiving a non-sensical packet
-    MalformedPacket
+    MalformedPacket,
+    // Error when the normal initialization doesn't succeed
+    InitializationError,
 }
-pub enum BnoEvent<'a, IF, IE>
+
+// The responses from the sensor
+pub enum BnoResponse<'a, IF, IE>
 where 
     IF: ShtpInterface<InterfaceError = IE>,
     IE: Error
 {
     SensorData(ReportIterator<'a, IF, IE>),
-    Control,
+    Control(ControlResponse),
+    ResetComplete(bool),
     System
 }
 
-pub struct BNO08X<I: ShtpInterface> {
+// The actual sensor itself
+pub struct BNO08X<I: ShtpInterface, S> {
     interface: I,
 
     sequence_numbers: [u8; NB_CHANNEL],
     send_buffer: [u8; MAX_SIZE_SEND_MESSAGE],
+    command_sequence_number: u8,
+    state: PhantomData<S>
 }
 
-impl<I: ShtpInterface> BNO08X<I> {
-    pub fn new(interface: I) -> BNO08X<I> {
+impl<I: ShtpInterface, IE> BNO08X<I, NotReady> 
+where 
+    I: ShtpInterface<InterfaceError = IE>,
+    IE: Error
+{
+    pub fn new(interface: I) -> BNO08X<I, NotReady> {
         Self {
             interface,
             sequence_numbers: [0; NB_CHANNEL],
             send_buffer: [0; MAX_SIZE_SEND_MESSAGE],
+            command_sequence_number: 0,
+            state: PhantomData
         }
+    }
+
+    pub async fn init(self, buffer: &mut [u8]) -> Result<BNO08X<I, Ready>, SensorError<IE>> {
+        let mut bno: BNO08X<I, Ready> = BNO08X { 
+            interface: self.interface, 
+            sequence_numbers: self.sequence_numbers, 
+            send_buffer: self.send_buffer, 
+            command_sequence_number: self.command_sequence_number,
+            state: PhantomData 
+        };
+
+        // We read the SHTP advertisement
+        let shtp = bno.read_packets(buffer)
+            .await?;
+        match shtp {
+            BnoResponse::System => (),
+            _ => return Err(SensorError::InitializationError)
+        }
+
+        // We read the sensor advertisement
+        let sensor_adv = bno.read_packets(buffer)
+            .await?;
+        match sensor_adv {
+            BnoResponse::Control(ControlResponse::CommandResponse { command, .. }) => {
+                if command != 0x4 {
+                    return Err(SensorError::InitializationError)
+                }
+            }
+            _ => return Err(SensorError::InitializationError)
+        }
+
+        // We wait for the sensor initialization to be complete
+        let init = bno.read_packets(buffer)
+            .await?;
+        match init {
+            BnoResponse::ResetComplete(true) => (),
+            _ => return Err(SensorError::InitializationError)
+        }
+
+        Ok(bno)
     }
 
     pub fn free_interface(self) -> I {
@@ -56,7 +114,7 @@ impl<I: ShtpInterface> BNO08X<I> {
     }
 }
 
-impl <I, IE> BNO08X<I>
+impl <I, IE> BNO08X<I, Ready>
 where 
     I: ShtpInterface<InterfaceError = IE>,
     IE: Error
@@ -66,7 +124,7 @@ where
         channel: u8,
         body: &[u8]
     ) -> Result<(), SensorError<IE>> {
-        let length = body.len() as u16;
+        let length = body.len() as u16 + HEADER_SIZE as u16;
 
         let sequence_number = self.sequence_numbers[channel as usize];
         self.sequence_numbers[channel as usize] += 1;
@@ -77,10 +135,10 @@ where
         self.send_buffer[3] = sequence_number;
         
         // Setting the body
-        self.send_buffer[HEADER_SIZE..length as usize + HEADER_SIZE].copy_from_slice(body);
+        self.send_buffer[HEADER_SIZE..length as usize].copy_from_slice(body);
 
         // Sending the packet
-        self.interface.send_packet(&self.send_buffer[..length as usize + HEADER_SIZE])
+        self.interface.send_packet(&self.send_buffer[..length as usize])
             .await
             .map_err(|e| SensorError::InterfaceError(e))
     }
@@ -94,7 +152,7 @@ where
             report, 
             FeatureFlags::empty(), 
             0, 
-            interval_ms, 
+            interval_ms as u32 * 1000, 
             0, 
             0
         ).await
@@ -105,13 +163,10 @@ where
         report: Sensor,
         feature_flags: FeatureFlags,
         change_sensitivity: u16,
-        interval_ms: u16,
-        batch_interval_ms: u16,
+        interval_micro: u32,
+        batch_interval_micro: u32,
         sensor_specific: u32,
     ) -> Result<(), SensorError<IE>> {
-        let interval_micro = interval_ms as u32 * 1000;
-        let batch_interval_micro = batch_interval_ms as u32 * 1000;
-
         let mut body = [0u8; 17];
 
         body[0] = 0xFD; // Set Feature command
@@ -125,10 +180,23 @@ where
         self.send_message(2, &body).await
     }
 
+    pub async fn get_feature(
+        &mut self,
+        report: Sensor
+    ) -> Result<(), SensorError<IE>>
+    {
+        let body = [
+            0xFE,
+            report.into()
+        ];
+
+        self.send_message(2, &body).await
+    }
+
     pub async fn read_packets<'a>(
         &'a mut self,
         buffer: &'a mut [u8]
-    ) -> Result<BnoEvent<'a, I, IE>, SensorError<IE>> 
+    ) -> Result<BnoResponse<'a, I, IE>, SensorError<IE>> 
     {
         let bytes_read = self.interface.read_packet(buffer)
             .await
@@ -142,20 +210,22 @@ where
         let missing_bytes = parse_header(header) - bytes_read;
 
         let value = match channel {
-            Channel::Command => todo!(),
-            Channel::Executable => todo!(),
-            Channel::Control => todo!(),
-            Channel::InputReports => {
+            Channel::Command => BnoResponse::System,
+            Channel::Executable => BnoResponse::ResetComplete(buffer[4] == 1),
+            Channel::Control => BnoResponse::Control(
+                self.parse_control_response(&buffer[4..])?
+            ),
+            Channel::InputReport
+            | Channel::WakeInputReport
+            | Channel::GyroRotationVector => {
                 let packet_iter = ReportIterator::new(
                     &mut self.interface, 
                     buffer, 
                     bytes_read, 
                     missing_bytes
                 );
-                BnoEvent::SensorData(packet_iter)
+                BnoResponse::SensorData(packet_iter)
             },
-            Channel::WakeInputReports => todo!(),
-            Channel::GyroRotationVector => todo!(),
         };
         Ok(value)
     }
@@ -196,7 +266,7 @@ use super::*;
             }
         }
 
-        use sensor_report::SensorReport;
+        use input_report::InputReport;
         // Mock a 18-byte packet: 4 bytes SHTP header + 14 bytes Rotation Vector payload
         let mut mock_packet = [0u8; 18];
         mock_packet[0] = 18; // SHTP Length Low Byte
@@ -220,19 +290,22 @@ use super::*;
         ]);
         
         let mock_interface = MockInterface { fake_rx_data: mock_packet };
-        let mut bno = BNO08X::new(mock_interface);
+        let bno = BNO08X::new(mock_interface);
         
         let mut scratch = [0u8; 18];
-        
+        let mut bno = bno.init(&mut scratch)
+            .await
+            .unwrap();
+
         let response = bno.read_packets(&mut scratch)
             .await
             .unwrap();
         
         match response {
-            BnoEvent::SensorData(mut packet_iter) => {
+            BnoResponse::SensorData(mut packet_iter) => {
                 while let Some(report) = packet_iter.next().await.unwrap() {
                     match report {
-                        SensorReport::RotationVector { quaternions, accuracy } => {
+                        InputReport::RotationVector { quaternions, accuracy } => {
                             assert_eq!(quaternions, [0.5; 4]);
                             assert_eq!(accuracy, 0.10009765625);
                         }
@@ -280,7 +353,7 @@ use super::*;
                 Ok(())
             }
         }
-        use sensor_report::SensorReport;
+        use input_report::InputReport;
 
         // Mock two rotation vector reports coming in two different packets
         let mut mock_packet1 = [0u8; 18];
@@ -328,19 +401,22 @@ use super::*;
         ]);
 
         let mock_interface = MockInterface { mock1: mock_packet1, mock2: mock_packet2, sent1: false };
-        let mut bno = BNO08X::new(mock_interface);
+        let bno = BNO08X::new(mock_interface);
         
         let mut buffer = [0u8; 18];
+        let mut bno = bno.init(&mut buffer)
+            .await
+            .unwrap();
         
         let response = bno.read_packets(&mut buffer)
             .await
             .unwrap();
         
         match response {
-            BnoEvent::SensorData(mut packet_iter) => {
+            BnoResponse::SensorData(mut packet_iter) => {
                 while let Some(report) = packet_iter.next().await.unwrap() {
                     match report {
-                        SensorReport::RotationVector { quaternions, accuracy } => {
+                        InputReport::RotationVector { quaternions, accuracy } => {
                             assert_eq!(quaternions, [0.5; 4]);
                             assert_eq!(accuracy, 0.10009765625);
                         }
@@ -424,19 +500,23 @@ use super::*;
         second_packet[4..14].copy_from_slice(&report[4..14]);
 
         let iface = MockInterface { first_packet, second_packet, current: 0 };
-        let mut bno = BNO08X::new(iface);
+        let bno = BNO08X::new(iface);
 
         let mut buffer = [0u8; 22];
+        let mut bno = bno.init(&mut buffer)
+            .await
+            .unwrap();
+
         {
             let response = bno.read_packets(&mut buffer)
             .await
             .unwrap();
         
             match response {
-                BnoEvent::SensorData(mut packet_iter) => {
+                BnoResponse::SensorData(mut packet_iter) => {
                     while let Some(report) = packet_iter.next().await.unwrap() {
                         match report {
-                            SensorReport::RotationVector { quaternions, accuracy } => {
+                            InputReport::RotationVector { quaternions, accuracy } => {
                                 assert_eq!(quaternions, [0.5; 4]);
                                 assert_eq!(accuracy, 0.10009765625);
                             }

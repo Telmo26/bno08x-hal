@@ -27,28 +27,33 @@ impl<PinE: Error> Display for SpiError<PinE> {
     }
 }
 
-pub struct ShtpSpi<SPI: SpiBus, CS: OutputPin<>, HINT: Wait, RST: OutputPin<>> {
+pub struct ShtpSpi<SPI, CS, HINT, RST, WAKE> {
     spi: SPI,
     cs: CS,
     h_int: HINT,
-    reset: RST
+    reset: RST,
+    wake: WAKE,
 }
 
-impl <SPI, CS, HINT, RST, PinError> ShtpSpi<SPI, CS, HINT, RST>
+impl <SPI, CS, HINT, RST, WAKE, PinError> ShtpSpi<SPI, CS, HINT, RST, WAKE>
 where 
     SPI: SpiBus,
     CS: OutputPin<Error = PinError>,
     HINT: Wait,
     RST: OutputPin<Error = PinError>,
+    WAKE: OutputPin<Error = PinError>,
     PinError: Error
 {
-    pub fn new(spi: SPI, cs: CS, h_int: HINT, reset: RST) -> ShtpSpi<SPI, CS, HINT, RST> {
-        Self {
+    pub fn new(spi: SPI, cs: CS, h_int: HINT, reset: RST, wake: WAKE) -> ShtpSpi<SPI, CS, HINT, RST, WAKE> {
+        let mut spi = Self {
             spi,
             cs,
             h_int,
-            reset
-        }
+            reset,
+            wake
+        };
+        let _ = spi.wake.set_high();
+        spi
     }
 
     async fn wait_for_hint(&mut self) -> Result<(), SpiError<PinError>> {
@@ -78,12 +83,13 @@ where
 }
 
 #[maybe_async::maybe_async(AFIT)]
-impl<SPI, CS, HINT, RST, PinError> ShtpInterface for ShtpSpi<SPI, CS, HINT, RST>
+impl<SPI, CS, HINT, RST, WAKE, PinError> ShtpInterface for ShtpSpi<SPI, CS, HINT, RST, WAKE>
 where 
     SPI: SpiBus,
     CS: OutputPin<Error = PinError>,
     HINT: Wait,
     RST: OutputPin<Error = PinError>,
+    WAKE: OutputPin<Error = PinError>,
     PinError: Error
 {
     type InterfaceError = SpiError<PinError>;
@@ -134,16 +140,29 @@ where
     }
 
     async fn send_packet(&mut self, packet: &[u8]) -> Result<(), Self::InterfaceError> {
+        self.wake.set_low().map_err(SpiError::PinError)?;
+
+        self.wait_for_hint().await?;
+
         // We signal the beginning of the transaction
         self.cs.set_low().map_err(SpiError::PinError)?;
 
-        let result = self.spi.write(&packet)
+        let result = self.spi.write(packet)
+            .await
+            .map_err(|_| SpiError::ProtocolError);
+
+        let result2 = self.spi.flush()
             .await
             .map_err(|_| SpiError::ProtocolError);
 
         // The transaction is over
         self.cs.set_high().map_err(SpiError::PinError)?;
+        self.wake.set_high().map_err(SpiError::PinError)?;
 
-        result
+        if result.is_ok() {
+            result2
+        } else {
+            result
+        }
     }
 }

@@ -45,6 +45,8 @@ pub enum Sensor {
     HeartRateMonitor,
     ARVRStabilizedRotationVector = 0x28,
     ARVRStabilizedGameRotationVector = 0x29,
+    BaseTimestampReference = 0xFB,
+    TimestampRebase = 0xFA
 }
 
 impl From<Sensor> for u8 {
@@ -58,7 +60,7 @@ impl TryFrom<u8> for Sensor {
 
     fn try_from(value: u8) -> Result<Self, Self::Error> {
         match value {
-            0x01..=0x1C | 0x1E..=0x23 | 0x28 | 0x29 => Ok(unsafe {
+            0x01..=0x1C | 0x1E..=0x23 | 0x28 | 0x29 | 0xFA | 0xFB => Ok(unsafe {
                 // SAFETY
                 // Every value above is matched directly to an enum variant
                 core::mem::transmute(value)
@@ -69,6 +71,7 @@ impl TryFrom<u8> for Sensor {
 }
 
 bitflags! {
+    #[derive(Debug)]
     pub struct FeatureFlags: u8 {
         const SENSITIVITY_TYPE = 0b0000_0001;
         const SENSITIVITY_ENABLE = 0b0000_0010;
