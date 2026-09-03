@@ -65,24 +65,22 @@ where
     async fn read_packet_data(&mut self, output_buffer: &mut [u8]) -> Result<usize, SpiError<PinError>> {
         let mut packet_length = parse_header(&output_buffer);
 
-        if packet_length > HEADER_SIZE && packet_length < output_buffer.len() {
-            for word in output_buffer[HEADER_SIZE..packet_length].iter_mut() {
-                *word = 0;
+        if packet_length >= HEADER_SIZE && packet_length <= output_buffer.len() {
+            if packet_length > HEADER_SIZE {
+                let success = self.spi
+                    .read(&mut output_buffer[HEADER_SIZE..packet_length])
+                    .await
+                    .is_ok();
+
+                if !success { packet_length = 0 }
             }
-
-            let success = self.spi
-                .read(&mut output_buffer[HEADER_SIZE..packet_length])
-                .await
-                .is_ok();
-
-            if !success { packet_length = 0 }
         } else { packet_length = 0; }
 
         Ok(packet_length)
     }
 }
 
-#[maybe_async::maybe_async(AFIT)]
+// #[maybe_async::maybe_async(AFIT)]
 impl<SPI, CS, HINT, RST, WAKE, PinError> ShtpInterface for ShtpSpi<SPI, CS, HINT, RST, WAKE>
 where 
     SPI: SpiBus,

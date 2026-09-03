@@ -8,9 +8,8 @@ use crate::{
 
 mod command;
 pub use command::Command;
-use defmt::dbg;
 
-#[derive(Debug)]
+#[derive(Debug, defmt::Format)]
 pub enum ControlResponse {
     ProductIDResponse {
         reset_cause: u8,
@@ -158,9 +157,9 @@ where
 
     pub async fn write_frs(
         &mut self,
-        length: u32,
-        frs_type: u32,
-        data: &[u32],
+        _length: u32,
+        _frs_type: u32,
+        _data: &[u32],
     ) -> Result<(), SensorError<IE>> {
         Ok(())
     }

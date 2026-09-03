@@ -7,7 +7,7 @@ pub use report_iterator::ReportIterator;
 
 use crate::{bno08x::SensorError, common::{q_to_f32, read_i16_le, read_u16_le, read_u32_le, report_lengths::{self, BASE_TIMESTAMP_REFERENCE, TIMESTAMP_REBASE}, unsigned_q_to_f32}};
 
-#[derive(Debug)]
+#[derive(Debug, defmt::Format)]
 pub enum InputReport {
     Accelerometer([f32; 3]),
     Gyroscope([f32; 3]),
@@ -16,6 +16,7 @@ pub enum InputReport {
     RotationVector {
         quaternions: [f32; 4], 
         accuracy: f32,
+        confidence: u8,
     },
     Gravity([f32; 3]),
     UncalibratedGyroscope {
@@ -24,7 +25,7 @@ pub enum InputReport {
     },
     GameRotationVector {
         quaternions: [f32; 4],
-        accuracy: u8
+        confidence: u8
     },
     GeomagneticRotationVector {
         quaternions: [f32; 4],
@@ -124,7 +125,7 @@ impl InputReport {
 }
 
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, defmt::Format)]
 pub enum Stability {
     Unknown = 0,
     OnTable,
@@ -157,8 +158,14 @@ bitflags! {
     }
 }
 
+impl defmt::Format for Shake {
+    fn format(&self, fmt: defmt::Formatter) {
+        defmt::write!(fmt, "{}", &self.bits())
+    }
+}
+
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, defmt::Format)]
 pub enum Pickup {
     None = 0,
     LevelToNotLevel,
@@ -181,7 +188,7 @@ impl TryFrom<u8> for Pickup {
 }
 
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, defmt::Format)]
 pub enum SleepState {
     HardWake = 0,
     SoftWake,
@@ -314,13 +321,13 @@ fn parse_rotation_vector<IE: Error>(body: &[u8]) -> Result<InputReport, SensorEr
     if body.len() < 14 {
         return Err(SensorError::MalformedPacket)
     }
-
+    let confidence = body[2] & 3;
     let quaternions = rotation_vector_helper::<IE, 14, 4>(body)?;
 
     let accuracy = read_i16_le(body, 12)?;
     let accuracy = q_to_f32::<12>(accuracy as i32);
 
-    Ok(InputReport::RotationVector { quaternions, accuracy })
+    Ok(InputReport::RotationVector { quaternions, accuracy, confidence })
 }
 
 fn parse_gravity<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {
@@ -345,11 +352,11 @@ fn parse_game_rotation_vector<IE: Error>(body: &[u8]) -> Result<InputReport, Sen
     if body.len() < 12 {
         return Err(SensorError::MalformedPacket)
     }
-    let accuracy = body[2] & 3;
+    let confidence = body[2] & 3;
     let quaternions = rotation_vector_helper::<IE, 14, 4>(body)?;
 
 
-    Ok(InputReport::GameRotationVector { quaternions, accuracy })
+    Ok(InputReport::GameRotationVector { quaternions, confidence })
 }
 
 fn parse_geomagnetic_rotation_vector<IE: Error>(body: &[u8]) -> Result<InputReport, SensorError<IE>> {

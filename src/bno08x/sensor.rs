@@ -79,3 +79,9 @@ bitflags! {
         const ALAWYSON_ENABLE = 0b0000_1000;
     }
 }
+
+impl defmt::Format for FeatureFlags {
+    fn format(&self, fmt: defmt::Formatter) {
+        defmt::write!(fmt, "{}", self.bits())
+    }
+}

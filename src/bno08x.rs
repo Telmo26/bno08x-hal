@@ -1,7 +1,5 @@
 use core::{error::Error, marker::PhantomData};
 
-use defmt::dbg;
-
 use crate::{bno08x::{channel::Channel, sensor::{FeatureFlags, Sensor}}, common::{HEADER_SIZE, parse_header}, shtp_interface::ShtpInterface};
 
 pub mod sensor;
@@ -22,7 +20,7 @@ const MAX_SIZE_SEND_MESSAGE: usize = 64;
 const NB_CHANNEL: usize = 6;
 
 // The unified error struct of the sensor
-#[derive(Debug)]
+#[derive(Debug, defmt::Format)]
 pub enum SensorError<IE: Error> {
     // Error originating from the communication ShtpInterface
     InterfaceError(IE),
@@ -33,6 +31,7 @@ pub enum SensorError<IE: Error> {
 }
 
 // The responses from the sensor
+#[derive(Debug, defmt::Format)]
 pub enum BnoResponse<'a, IF, IE>
 where 
     IF: ShtpInterface<InterfaceError = IE>,
@@ -305,7 +304,7 @@ use super::*;
             BnoResponse::SensorData(mut packet_iter) => {
                 while let Some(report) = packet_iter.next().await.unwrap() {
                     match report {
-                        InputReport::RotationVector { quaternions, accuracy } => {
+                        InputReport::RotationVector { quaternions, accuracy, confidence } => {
                             assert_eq!(quaternions, [0.5; 4]);
                             assert_eq!(accuracy, 0.10009765625);
                         }
@@ -416,7 +415,7 @@ use super::*;
             BnoResponse::SensorData(mut packet_iter) => {
                 while let Some(report) = packet_iter.next().await.unwrap() {
                     match report {
-                        InputReport::RotationVector { quaternions, accuracy } => {
+                        InputReport::RotationVector { quaternions, accuracy, confidence } => {
                             assert_eq!(quaternions, [0.5; 4]);
                             assert_eq!(accuracy, 0.10009765625);
                         }
@@ -516,7 +515,7 @@ use super::*;
                 BnoResponse::SensorData(mut packet_iter) => {
                     while let Some(report) = packet_iter.next().await.unwrap() {
                         match report {
-                            InputReport::RotationVector { quaternions, accuracy } => {
+                            InputReport::RotationVector { quaternions, accuracy, confidence } => {
                                 assert_eq!(quaternions, [0.5; 4]);
                                 assert_eq!(accuracy, 0.10009765625);
                             }

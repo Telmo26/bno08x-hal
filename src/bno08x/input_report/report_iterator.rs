@@ -1,7 +1,5 @@
 use core::error::Error;
 
-use defmt::dbg;
-
 use crate::{bno08x::{SensorError, input_report::{InputReport, parse_input_report}}, shtp_interface::ShtpInterface};
 
 #[derive(Debug)]
@@ -17,6 +15,16 @@ where
 
     bytes_read: usize,
     missing_bytes: usize,
+}
+
+impl<'a, IF, IE> defmt::Format for ReportIterator<'a, IF, IE> 
+where 
+    IF: ShtpInterface<InterfaceError = IE>,
+    IE: Error
+{
+    fn format(&self, fmt: defmt::Formatter) {
+        defmt::write!(fmt, "Buffer: {}\nCursor: {}\nBytes read: {}\nMissing bytes: {}", self.buffer, self.cursor, self.bytes_read, self.missing_bytes)
+    }
 }
 
 impl<'a, IF, IE> ReportIterator<'a, IF, IE> 
@@ -48,18 +56,31 @@ where
             }
         }
 
-        let report = match parse_input_report::<IE>(&self.buffer[self.cursor..self.bytes_read]) {
+        match parse_input_report::<IE>(&self.buffer[self.cursor..self.bytes_read]) {
             Ok(report) => {
                 self.cursor += report.len();
-                report
+                Ok(Some(report))
             },
-            Err(_) => { // This only happens if a packet is too short
-                self.read_continuation().await?; // We read the continuation packet
-                parse_input_report::<IE>(&self.buffer[self.cursor..self.bytes_read]).unwrap()
+            Err(_) => { 
+                // FIX: Only read a continuation if the SHTP transport layer explicitly indicates 
+                // that this packet was fragmented (missing_bytes > 0).
+                if self.missing_bytes > 0 {
+                    self.read_continuation().await?;
+                    
+                    // Try parsing again now that we have the rest of the bytes
+                    let report = parse_input_report::<IE>(&self.buffer[self.cursor..self.bytes_read])
+                        .map_err(|_| SensorError::MalformedPacket)?;
+                        
+                    self.cursor += report.len();
+                    Ok(Some(report))
+                } else {
+                    // It's trailing padding or an unknown report type. We can safely 
+                    // ignore the remaining bytes and gracefully end this iteration.
+                    self.cursor = self.bytes_read; 
+                    Ok(None)
+                }
             }
-        };
-
-        Ok(Some(report))
+        }
     }
 
     async fn read_continuation(&mut self) -> Result<(), SensorError<IE>> {
